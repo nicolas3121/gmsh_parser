@@ -1,5 +1,9 @@
+use crate::errors::LocalParseError;
+use crate::errors::ParseErrorKind;
+use crate::errors::Section;
+
 #[derive(Debug, PartialEq)]
-pub struct Header {
+pub struct MeshFormat {
     pub version: f64,
     pub is_binary: bool,
     pub data_size: usize,
@@ -31,6 +35,11 @@ pub enum ElementType {
     Qua4 = 3,
     Tet4 = 4,
     Hex8 = 5,
+    Lin3 = 8,
+    Tri6 = 9,
+    Qua10 = 10,
+    Tet10 = 11,
+    Hex27 = 12,
 }
 
 impl ElementType {
@@ -41,6 +50,11 @@ impl ElementType {
             ElementType::Qua4 => 4,
             ElementType::Tet4 => 4,
             ElementType::Hex8 => 8,
+            ElementType::Lin3 => 3,
+            ElementType::Tri6 => 6,
+            ElementType::Qua10 => 10,
+            ElementType::Tet10 => 10,
+            ElementType::Hex27 => 27,
         }
     }
 }
