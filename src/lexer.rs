@@ -43,44 +43,68 @@ pub struct LexResult {
 }
 
 pub fn scan_token_edges(window: &[u8], out_edges: &mut [u32], is_eof: bool) -> LexResult {
+    assert!(out_edges.len() >= window.len() + 8);
     static TABLES: TransitionTables = make_transition_tables();
-    const CHUNK_SIZE: u32 = 32;
-    let mut iter = window.chunks_exact(CHUNK_SIZE as usize);
-    let mut prev_ws = 1;
+
+    const CHUNK_SIZE: usize = 32;
     let mut transition_count = 0;
-    for (i, chunk) in (&mut iter).enumerate() {
-        let chunk_vec = u8x32::from_slice(chunk);
-        let ws_mask = find_whitespace_mask(chunk_vec);
-        let prev_shifted = (ws_mask << 1) | prev_ws;
-        let transitions = ws_mask ^ prev_shifted;
-        prev_ws = ws_mask >> 31;
 
-        let chunk_base = (i as u32) * CHUNK_SIZE;
+    let (prefix, middle, suffix) = window.as_simd::<CHUNK_SIZE>();
 
-        for (byte_idx, byte_mask) in transitions.to_le_bytes().into_iter().enumerate() {
-            let raw_offsets = TABLES.offsets[byte_mask as usize];
-            let offsets: u32x8 = u8x8::from_array(raw_offsets).cast();
-            let base_vec = u32x8::splat(chunk_base + (byte_idx as u32) * 8);
-            let final_offsets = offsets + base_vec;
-
-            final_offsets.copy_to_slice(&mut out_edges[transition_count..transition_count + 8]);
-            transition_count += TABLES.counts[byte_mask as usize] as usize;
+    let mut prev_ws = true;
+    for (idx, &b) in prefix.iter().enumerate() {
+        let is_ws = matches!(b, b' ' | b'\n' | b'\r' | b'\t');
+        if is_ws != prev_ws {
+            out_edges[transition_count] = idx as u32;
+            transition_count += 1;
         }
+        prev_ws = is_ws;
     }
 
-    let mut rem_idx = (window.len() / 32) * 32;
-    let mut was_ws = prev_ws != 0;
-    for &b in iter.remainder() {
+    let mut prev_ws = prev_ws as u32;
+
+    let prefix_len = prefix.len() as u32;
+
+    for (i, &chunk) in middle.iter().enumerate() {
+        let ws_mask = find_whitespace_mask(chunk);
+        let prev_shifted = (ws_mask << 1) | prev_ws;
+        let mut transitions = ws_mask ^ prev_shifted;
+        prev_ws = ws_mask >> 31;
+
+        let chunk_base = prefix_len + (i as u32) * CHUNK_SIZE as u32;
+
+        while transitions != 0 {
+            out_edges[transition_count] = chunk_base + transitions.trailing_zeros();
+            transition_count += 1;
+            transitions &= transitions - 1;
+        }
+
+        // let mut base_vec = u32x8::splat(chunk_base);
+        // let base_vec_increment = u32x8::splat(8);
+        // for byte_mask in transitions.to_le_bytes().into_iter() {
+        //     let raw_offsets = TABLES.offsets[byte_mask as usize];
+        //     let offsets: u32x8 = u8x8::from_array(raw_offsets).cast();
+        //     let final_offsets = offsets + base_vec;
+        //
+        //     final_offsets.copy_to_slice(&mut out_edges[transition_count..transition_count + 8]);
+        //     transition_count += TABLES.counts[byte_mask as usize] as usize;
+        //     base_vec += base_vec_increment;
+        // }
+    }
+
+    let mut rem_idx = window.len() - suffix.len();
+    let mut prev_ws = prev_ws != 0;
+    for &b in suffix {
         let is_ws = matches!(b, b' ' | b'\n' | b'\r' | b'\t');
-        if is_ws != was_ws {
+        if is_ws != prev_ws {
             out_edges[transition_count] = rem_idx as u32;
             transition_count += 1;
         }
-        was_ws = is_ws;
+        prev_ws = is_ws;
         rem_idx += 1;
     }
 
-    if !was_ws {
+    if !prev_ws {
         if is_eof {
             // true end of file with no trailing newline
             out_edges[transition_count] = window.len() as u32;
